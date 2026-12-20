@@ -331,13 +331,29 @@ def attach(root, node, record, attachment, checkpoint):
     checkpoint()
 
 
+def card_text(card):
+    history = card.get("history", [])
+    if not history:
+        return card["body"]
+    editions = [*history, card]
+    sections = []
+    for i, edition in enumerate(editions):
+        links = []
+        if i:
+            links.append(f"前版 v{editions[i - 1]['version']}")
+        if i + 1 < len(editions):
+            links.append(f"后版 v{editions[i + 1]['version']}")
+        sections.append(f"## v{edition['version']}（{'，'.join(links)}）\n\n{edition['body']}")
+    return "\n\n".join(reversed(sections))
+
+
 def run_delivery(root, source, job, checkpoint):
     results = []
     for target in job["targets"]:
         for index, card in delivery_cards(job):
             card_id = digest(f"{source}\n{index}".encode())
             record = job["pages"].setdefault(target_key(target) + ":" + card_id, {})
-            desired = normalized(f'{card["body"]}\n\n投递标识 {card_id}\n\n版本 {card["version"]}')
+            desired = normalized(f'{card_text(card)}\n\n投递标识 {card_id}\n\n版本 {card["version"]}')
             result = {"target": target["name"], "card": index + 1}
             try:
                 legacy_revision = "card_index" not in job and card["version"] > 1
@@ -410,15 +426,22 @@ def prepare_revision(job, previous, index, request):
             raise ValueError("Revision targets must belong to the base delivery")
         selected = [bound[key] for key in keys]
     body = request["body"]
+    history = list(base.get("history", []))
+    if history or request.get("retain_history") is True:
+        history.append({"version": base["version"], "body": base["body"]})
     latest = max(card["version"] for delivery in job["deliveries"].values()
                  for number, card in delivery_cards(delivery) if number == index)
     for delivery_id, delivery in job["deliveries"].items():
         if (delivery.get("card_index") == index and delivery.get("base_version") == base["version"]
                 and set(map(target_key, delivery["targets"])) == set(map(target_key, selected))
-                and delivery["cards"][0]["body"] == body):
+                and delivery["cards"][0]["body"] == body
+                and delivery["cards"][0].get("history", []) == history):
             return delivery_id, delivery
+    revised = dict(base, body=body, version=latest + 1)
+    if history:
+        revised["history"] = history
     return None, {
-        "targets": selected, "cards": [dict(base, body=body, version=latest + 1)],
+        "targets": selected, "cards": [revised],
         "card_index": index, "base_version": base["version"],
     }
 

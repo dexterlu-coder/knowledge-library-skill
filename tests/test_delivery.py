@@ -117,6 +117,48 @@ class DeliveryTest(unittest.TestCase):
         ready = self.invoke("prepare", self.request(req))
         self.assertEqual(ready["targets"][0]["parent_node_token"], "inbox")
 
+    def test_three_editions_survive_retries_and_unrelated_cards(self):
+        initial = self.invoke("prepare", self.request({
+            "source_id": "garden", "targets": [target("A")],
+            "cards": [{"title": "浇水间隔", "body": "从一月起等 30 分钟。依据：通知甲 §1。"},
+                      {"title": "苗圃入口", "body": "从西门进入。"}]}))["delivery_id"]
+        self.invoke("deliver", initial)
+        untouched = self.pages["2"].copy()
+        previous = initial
+        for body in ("二月起等 20 分钟。依据：通知乙 §2。",
+                     "三月起等 20 分钟，冻土禁止浇水。依据：通知丙 §3。"):
+            request = self.request({"source_id": "garden", "delivery_id": previous,
+                                    "body": body, "retain_history": True})
+            prepared = self.invoke("revise", request, "--card", 1)["delivery_id"]
+            self.assertEqual(self.invoke("revise", request, "--card", 1)["delivery_id"], prepared)
+            self.invoke("deliver", prepared)
+            self.invoke("retry", prepared)
+            previous = prepared
+        for fragment in ("30 分钟", "通知乙 §2", "冻土禁止", "v1", "v2", "v3"):
+            self.assertIn(fragment, self.pages["1"]["body"])
+        self.assertIn("v2（前版 v1，后版 v3）", self.pages["1"]["body"])
+        self.assertEqual(self.pages["1"]["body"].count("通知甲 §1"), 1)
+        self.assertEqual(self.pages["2"], untouched)
+
+    def test_history_only_follows_selected_target_and_verified_baseline(self):
+        original = self.prepare("AB")
+        self.invoke("deliver", original)
+        request_a = {"source_id": "fixture", "delivery_id": original, "retain_history": True,
+                     "targets": [target("A")], "body": "first site only"}
+        version_a = self.invoke("revise", self.request(request_a), "--card", 1)["delivery_id"]
+        self.invoke("deliver", version_a)
+        request_b = dict(request_a, targets=[target("B")], body="second site only")
+        version_b = self.invoke("revise", self.request(request_b), "--card", 1)["delivery_id"]
+        self.invoke("deliver", version_b)
+        self.assertIn("v3（前版 v1）", self.pages["3"]["body"])
+        self.assertNotIn("first site only", self.pages["3"]["body"])
+        self.pages["3"]["body"] += "\nhand edit"
+        request_b.update(delivery_id=version_b, body="later change")
+        prepared = self.invoke("revise", self.request(request_b), "--card", 1)["delivery_id"]
+        result, = self.invoke("deliver", prepared)["results"]
+        self.assertIn("differs", result["error"])
+        self.assertTrue(self.pages["3"]["body"].endswith("hand edit"))
+
     def test_revision_only_writes_the_selected_card_and_target(self):
         a, b = self.prepare("A"), self.prepare("B")
         self.invoke("deliver", a)
