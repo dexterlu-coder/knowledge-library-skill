@@ -286,6 +286,14 @@ class DeliveryTest(unittest.TestCase):
             self.assertTrue(delivery.matches_submission(rendered, original))
             self.assertFalse(delivery.matches_submission(rendered.replace("alpha\n", "alpha  \n"), original))
 
+    def test_multiline_code_spans_are_verbatim(self):
+        for delimiter in ("`", "``"):
+            original = f"Use {delimiter}alpha\nbeta\ngamma{delimiter} here\n\nAfter\nparagraph"
+            rendered = original.replace("After\n", "After  \n")
+            self.assertTrue(delivery.matches_submission(rendered, original))
+            for line in ("alpha", "beta"):
+                self.assertFalse(delivery.matches_submission(rendered.replace(line + "\n", line + "  \n"), original))
+
     def test_revision_preserves_attachment_lookalike_text(self):
         request = {"source_id": "fixture", "targets": [target("A")],
                    "cards": [{"title": "example", "body": "Example\n\n~~~html\n\n~~~"}]}

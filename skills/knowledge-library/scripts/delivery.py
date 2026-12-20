@@ -257,6 +257,8 @@ def matches_submission(actual, desired):
     if len(expected) != len(received):
         return False
     fence = None
+    has_inline_code = False
+    changed_paragraph = False
     for i, (left, right) in enumerate(zip(expected, received)):
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", left)
         if fence is None and not marker and re.match(r"^[ \t]+(?:`{3,}|~{3,})", left):
@@ -270,12 +272,18 @@ def matches_submission(actual, desired):
                 fence = run
             elif run.startswith(fence) and not suffix.strip(" \t"):
                 fence = None
-        if fence or marker:
+        if fence or marker or not left.strip():
+            has_inline_code = changed_paragraph = False
             if left != right:
                 return False
             continue
         # Embedded HTML outside fenced examples may span multiple blocks.
         if left.lstrip().startswith("<"):
+            return False
+        # Inline code spans may continue over several lines of a paragraph.
+        has_inline_code |= "`" in left
+        changed_paragraph |= left != right
+        if has_inline_code and changed_paragraph:
             return False
         if left == right:
             continue
