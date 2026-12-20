@@ -272,6 +272,13 @@ class DeliveryTest(unittest.TestCase):
         ]:
             self.assertFalse(delivery.matches_submission(changed, original))
 
+    def test_rendered_prose_and_verbatim_fences_in_same_card(self):
+        original = "Before\nparagraph\n\n~~~~lang\ncode\n~~~\nstill code\nnext\n~~~~\n\nAfter\nparagraph"
+        rendered = original.replace("Before\n", "Before  \n").replace("After\n", "After  \n")
+        self.assertTrue(delivery.matches_submission(rendered, original))
+        for line in ("code", "still code", "~~~~lang", "~~~", "~~~~"):
+            self.assertFalse(delivery.matches_submission(rendered.replace(line + "\n", line + "  \n"), original))
+
     def test_revision_preserves_attachment_lookalike_text(self):
         request = {"source_id": "fixture", "targets": [target("A")],
                    "cards": [{"title": "example", "body": "Example\n\n~~~html\n\n~~~"}]}

@@ -256,10 +256,22 @@ def matches_submission(actual, desired):
     received = actual.split("\n")
     if len(expected) != len(received):
         return False
-    # Restrict the exception to prose lines, outside fenced code and HTML blocks.
-    if re.search(r"(?m)^\s*(?:`{3,}|~{3,}|<)", desired):
-        return False
+    fence = None
     for i, (left, right) in enumerate(zip(expected, received)):
+        marker = re.match(r"^[ \t]*(`{3,}|~{3,})(.*)$", left)
+        if marker:
+            run, suffix = marker.groups()
+            if fence is None:
+                fence = run
+            elif run.startswith(fence) and not suffix.strip():
+                fence = None
+        if fence or marker:
+            if left != right:
+                return False
+            continue
+        # Embedded HTML outside fenced examples may span multiple blocks.
+        if left.lstrip().startswith("<"):
+            return False
         if left == right:
             continue
         if (right != left + "  " or not left or left[-1].isspace()
