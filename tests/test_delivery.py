@@ -227,6 +227,51 @@ class DeliveryTest(unittest.TestCase):
         self.assertIn("differs from the verified baseline", result["error"])
         self.assertTrue(page["body"].startswith("original 1  \n"))
 
+    def test_rendered_newline_becomes_exact_retry_baseline(self):
+        base = self.prepare("A")
+        self.invoke("deliver", base)
+        revision = self.revise(base, 1, "Line one\nLine two")
+        original = self.mock_lark
+
+        def renderer(service, command, *args, **kwargs):
+            response = original(service, command, *args, **kwargs)
+            if command == "+update":
+                page = self.pages["1"]
+                page["body"] = page["body"].replace("Line one\n", "Line one  \n")
+            return response
+
+        with patch.object(delivery, "lark", renderer):
+            first, = self.invoke("deliver", revision)["results"]
+        self.assertEqual(first["body_status"], "verified")
+        page = self.pages["1"]
+        current = page["revision"]
+        self.assertEqual(self.invoke("retry", revision)["results"][0]["version"], 2)
+        page["body"] = page["body"].replace("Line one  \n", "Line one\n")
+        self.assertIn("baseline", self.invoke("retry", revision)["results"][0]["error"])
+        self.assertEqual(page["revision"], current)
+
+    def test_lookup_revises_only_selected_page_without_original_request(self):
+        base = self.prepare("AB")
+        rows = self.invoke("deliver", base)["results"]
+        hit = self.invoke("lookup", rows[0]["url"])
+        self.assertEqual(hit["targets"], [target("A")])
+        request = {"delivery_id": hit["delivery_id"], "targets": hit["targets"], "body": "replacement"}
+        revision = self.invoke("revise", self.request(request), "--card", hit["card"])
+        updated, = self.invoke("deliver", revision["delivery_id"])["results"]
+        self.assertEqual(updated["url"], rows[0]["url"])
+        self.assertEqual(self.invoke("lookup", updated["url"])["version"], 2)
+        with self.assertRaises(ValueError):
+            self.invoke("lookup", "https://other.feishu.cn/wiki/1")
+
+    def test_readback_exception_excludes_code_and_content_changes(self):
+        for original, changed in [
+            ("~~~\nx\ny\n~~~", "~~~\nx  \ny\n~~~"),
+            ("line\n\nnext", "line  \n\nnext"),
+            ("    x\n    y", "    x  \n    y"),
+            ("term 37\nunits", "term 38  \nunits"),
+        ]:
+            self.assertFalse(delivery.matches_submission(changed, original))
+
     def test_revision_preserves_attachment_lookalike_text(self):
         request = {"source_id": "fixture", "targets": [target("A")],
                    "cards": [{"title": "example", "body": "Example\n\n~~~html\n\n~~~"}]}

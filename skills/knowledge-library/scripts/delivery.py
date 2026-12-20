@@ -248,15 +248,42 @@ def markdown_body(node, document):
     return normalized(body)
 
 
-def update_body(node, record, desired, *, base_version=None, legacy_revision=False):
+def matches_submission(actual, desired):
+    """Feishu can render a soft newline inside a prose paragraph as two spaces + LF."""
+    if actual == desired:
+        return True
+    expected = desired.split("\n")
+    received = actual.split("\n")
+    if len(expected) != len(received):
+        return False
+    # Restrict the exception to prose lines, outside fenced code and HTML blocks.
+    if re.search(r"(?m)^\s*(?:`{3,}|~{3,}|<)", desired):
+        return False
+    for i, (left, right) in enumerate(zip(expected, received)):
+        if left == right:
+            continue
+        if (right != left + "  " or not left or left[-1].isspace()
+                or i + 1 == len(expected)
+                or not all(re.match(r"[\w《“「]", line) for line in expected[i:i + 2])):
+            return False
+    return True
+
+
+def update_body(node, record, desired, *, version, base_version=None, legacy_revision=False):
     document = fetch(node, "markdown")
     actual = markdown_body(node, document)
+    if record.get("version") == version:
+        if actual != record.get("baseline", desired):
+            raise RuntimeError("Feishu body differs from the verified baseline")
+        return actual
     if actual == desired:
-        return
+        return actual
     if legacy_revision:
         raise RuntimeError("Legacy revision needs reconciliation before writing")
     if base_version is not None and record.get("version", 0) != base_version:
         raise RuntimeError("Revision base is no longer current. Prepare against the verified version")
+    if matches_submission(actual, desired):
+        return actual
     baseline = record.get("baseline")
     if (baseline is not None and actual != baseline) or (baseline is None and actual):
         diff = "\n".join(difflib.unified_diff((baseline or desired).split("\n"), actual.split("\n"),
@@ -275,8 +302,10 @@ def update_body(node, record, desired, *, base_version=None, legacy_revision=Fal
         Path(folder, "body.md").write_text(desired, encoding="utf-8")
         lark("docs", "+update", "--doc", node["obj_token"], *options, "--doc-format", "markdown",
              "--revision-id", str(document["revision_id"]), "--content", "@body.md", cwd=folder)
-    if markdown_body(node, fetch(node, "markdown")) != desired:
+    actual = markdown_body(node, fetch(node, "markdown"))
+    if not matches_submission(actual, desired):
         raise RuntimeError("Body readback did not match")
+    return actual
 
 
 def media_hash(token):
@@ -369,9 +398,9 @@ def run_delivery(root, source, job, checkpoint):
                     result["status"] = "newer_version"
                     result["version"] = record["version"]
                 else:
-                    update_body(node, record, desired, base_version=job.get("base_version"),
-                                legacy_revision=legacy_revision)
-                    record.update(baseline=desired, version=card["version"])
+                    verified = update_body(node, record, desired, version=card["version"],
+                                           base_version=job.get("base_version"), legacy_revision=legacy_revision)
+                    record.update(baseline=verified, version=card["version"])
                     checkpoint()
                 address = urlsplit(target["url"])
                 result.update(url=f"{address.scheme}://{address.netloc}/wiki/{node['node_token']}",
@@ -446,9 +475,26 @@ def prepare_revision(job, previous, index, request):
     }
 
 
+def lookup_page(jobs, page_url):
+    """Locate a verified baseline in this state directory, scoped to the page's target."""
+    for job_id, job in jobs.items():
+        for delivery_id, delivery in job["deliveries"].items():
+            for target in delivery["targets"]:
+                address = urlsplit(target["url"])
+                for index, card in delivery_cards(delivery):
+                    card_id = digest(f"{job_id}\n{index}".encode())
+                    record = job["pages"].get(target_key(target) + ":" + card_id, {})
+                    token = record.get("node_token")
+                    if (token and page_url == f"{address.scheme}://{address.netloc}/wiki/{token}"
+                            and record.get("version") == card["version"] and "baseline" in record):
+                        return {"delivery_id": delivery_id, "card": index + 1, "version": card["version"],
+                                "targets": [target]}
+    raise ValueError("No verified baseline for this wiki page in the active state directory")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["config", "configure", "prepare", "revise", "deliver", "retry"])
+    parser.add_argument("action", choices=["config", "configure", "lookup", "prepare", "revise", "deliver", "retry"])
     parser.add_argument("argument", nargs="?")
     parser.add_argument("--card", type=int)
     args = parser.parse_args()
@@ -470,13 +516,23 @@ def main():
             save(config, {"targets": selected})
             return read(config)
         jobs = read(ledger) if ledger.exists() else {}
+        if args.action == "lookup":
+            return lookup_page(jobs, args.argument)
         if args.action in {"prepare", "revise"}:
             path = Path(args.argument).resolve()
             request = read(path)
-            source = source_key(request, path)
-            if not isinstance(source, str) or not source.strip():
-                raise ValueError("A stable source ID is required")
-            job_id = digest(source.encode())
+            if args.action == "revise" and not {"source_id", "source_file"}.intersection(request):
+                matches = [key for key, value in jobs.items() if request["delivery_id"] in value["deliveries"]]
+                if len(matches) != 1:
+                    raise ValueError("Cannot locate a unique revision baseline")
+                job_id, = matches
+                if len(jobs[job_id]["deliveries"][request["delivery_id"]]["targets"]) > 1 and not request.get("targets"):
+                    raise ValueError("Specify the authorized revision targets")
+            else:
+                source = source_key(request, path)
+                if not isinstance(source, str) or not source.strip():
+                    raise ValueError("A stable source ID is required")
+                job_id = digest(source.encode())
             job = jobs.get(job_id)
             if args.action == "revise":
                 if not job or args.card is None or args.card < 1:
