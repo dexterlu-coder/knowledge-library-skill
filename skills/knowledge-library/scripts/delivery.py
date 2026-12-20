@@ -258,12 +258,17 @@ def matches_submission(actual, desired):
         return False
     fence = None
     for i, (left, right) in enumerate(zip(expected, received)):
-        marker = re.match(r"^[ \t]*(`{3,}|~{3,})(.*)$", left)
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", left)
+        if fence is None and not marker and re.match(r"^[ \t]+(?:`{3,}|~{3,})", left):
+            # The indentation may belong to a list container or indented code.
+            return False
         if marker:
             run, suffix = marker.groups()
             if fence is None:
+                if run.startswith("`") and "`" in suffix:
+                    return False
                 fence = run
-            elif run.startswith(fence) and not suffix.strip():
+            elif run.startswith(fence) and not suffix.strip(" \t"):
                 fence = None
         if fence or marker:
             if left != right:

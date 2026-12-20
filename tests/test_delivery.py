@@ -279,6 +279,13 @@ class DeliveryTest(unittest.TestCase):
         for line in ("code", "still code", "~~~~lang", "~~~", "~~~~"):
             self.assertFalse(delivery.matches_submission(rendered.replace(line + "\n", line + "  \n"), original))
 
+    def test_indented_delimiter_does_not_close_fenced_code(self):
+        for indent in ("    ", "\t"):
+            original = f"~~~\n{indent}~~~\nalpha\nbeta\n~~~\n\nAfter\nparagraph"
+            rendered = original.replace("After\n", "After  \n")
+            self.assertTrue(delivery.matches_submission(rendered, original))
+            self.assertFalse(delivery.matches_submission(rendered.replace("alpha\n", "alpha  \n"), original))
+
     def test_revision_preserves_attachment_lookalike_text(self):
         request = {"source_id": "fixture", "targets": [target("A")],
                    "cards": [{"title": "example", "body": "Example\n\n~~~html\n\n~~~"}]}
